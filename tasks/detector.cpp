@@ -21,14 +21,18 @@ Detector::Detector()
   }
 }
 std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
-{
-  // 彩色图转灰度图
+{// 彩色图转灰度图
+cv::Mat gray;
+cv::cvtColor(bgr_img, gray, cv::COLOR_BGR2GRAY);
 
-  // 进行二值化
+// 进行二值化（灯条是亮的，用阈值提亮）
+cv::Mat binary;
+cv::threshold(gray, binary, 200, 255, cv::THRESH_BINARY);
 
-  // 获取轮廓点
-
-  // 获取灯条
+// 获取轮廓点
+std::vector<std::vector<cv::Point>> contours;
+cv::findContours(binary, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+ 
   std::size_t lightbar_id = 0;
   std::list<Lightbar> lightbars;
   for (const auto & contour : contours) {
@@ -41,7 +45,7 @@ std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
     lightbars.emplace_back(lightbar);
     lightbar_id += 1;
   }
-
+lightbars.sort([](const Lightbar & a, const Lightbar & b) { return a.center.x < b.center.x; });
   // 将灯条从左到右排序
 
   // 获取装甲板
@@ -62,15 +66,32 @@ std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
       
       cv::Mat rvec, tvec;
       try {
-        // 执行 PnP 解算
+        cv::Mat rvec, tvec;
+try {
+    // 执行 PnP 解算
+    solve_pnp(armor, rvec, tvec);
+    armor.distance = calculate_distance(tvec);   // 存距离，main.cpp 要画
 
-        // 创建图像副本用于绘制结果
+    // 创建图像副本用于绘制结果
+    cv::Mat draw_img = bgr_img.clone();
 
-        // 获取装甲板的角点和中心点
+    // 获取装甲板的角点和中心点
+    auto corners = armor.get_corners();
+    auto center = armor.get_center();
 
-        // 在图像上绘制装甲板的角点和距离信息
+    // 在图像上绘制装甲板的角点和距离信息
+    for (const auto & pt : corners) {
+        cv::circle(draw_img, pt, 3, cv::Scalar(0, 0, 255), -1);
+    }
+    cv::circle(draw_img, center, 4, cv::Scalar(0, 255, 0), -1);
+    cv::putText(draw_img, fmt::format("{:.0f}", calculate_distance(tvec)), center + cv::Point2f(10, -10),
+                cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 0), 2);
 
-        // 将处理过的装甲板加入列表
+    // 将处理过的装甲板加入列表
+    armors.emplace_back(armor);
+} catch (const std::exception & e) {
+    continue;
+}
 
       } catch (const std::exception & e) {
         continue;
@@ -82,25 +103,45 @@ std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
 
 bool Detector::check_geometry(const Lightbar & lightbar)
 {
+    // 竖直偏差 < 45°（angle_error 是弧度）
+    if (lightbar.angle_error > 45.0 * CV_PI / 180.0) return false;
+    // 长宽比 ∈ (1.5, 20)
+    if (!(lightbar.ratio > 1.5 && lightbar.ratio < 20.0)) return false;
+    // 长度 > 8 像素
+    if (lightbar.length < 8.0) return false;
+    return true;
+}
   //判断灯条是否满足：竖直偏差 < 45°，长宽比 ∈ (1.5, 20)，长度 > 8 像素。
-}
 
-bool Detector::check_geometry(const Armor & armor)
+
+  bool Detector::check_geometry(const Armor & armor)
 {
-  // 判断装甲板是否满足：
-  // 两灯条中心间距 / 较长灯条长度 ∈ (1, 5)，
-  // 较长灯条长度 / 较短灯条长度 < 1.5，
-  // 最大矩形夹角误差 < 25°。
-}
+    // 两灯条中心间距 / 较长灯条长度 ∈ (1, 5)  → armor.ratio
+    if (!(armor.ratio > 1.0 && armor.ratio < 5.0)) return false;
+    // 较长/较短 < 1.5  → armor.side_ratio
+    if (armor.side_ratio > 1.5) return false;
+    // 最大矩形夹角误差 < 25°
+    if (armor.rectangular_error > 25.0 * CV_PI / 180.0) return false;
+    return true;
+}//判断装甲板是否满足：
+ 
 
 bool Detector::check_name(const Armor & armor)
 {
   // 要求分类置信度大于 0.8，返回是否通过筛选。
-  
+    return armor.confidence > 0.8;
+
 }
 
 Color Detector::get_color(const cv::Mat & bgr_img, const std::vector<cv::Point> & contour)
-{
+{ // 先把轮廓画成掩码，取这个区域的 BGR 均值
+    cv::Mat mask = cv::Mat::zeros(bgr_img.size(), CV_8UC1);
+    std::vector<std::vector<cv::Point>> pts{contour};
+    cv::drawContours(mask, pts, -1, cv::Scalar(255), cv::FILLED);
+    cv::Scalar mean = cv::mean(bgr_img, mask);
+    // BGR: mean[0]=蓝, mean[2]=红；蓝色大返回 blue
+    if (mean[0] > mean[2]) return Color::blue;
+    return Color::red;
   // 统计轮廓像素的红、蓝通道总值；蓝色总值更大时返回 blue，否则返回 red。
   
 }
@@ -109,10 +150,11 @@ cv::Mat Detector::get_pattern(const cv::Mat & bgr_img, const Armor & armor)
 {
   // 延长灯条获得装甲板角点
   // 1.125 = 0.5 * armor_height / lightbar_length = 0.5 * 126mm / 56mm
-  auto tl = ;
-  auto bl = ;
-  auto tr = ;
-  auto br = ;
+  // 延长灯条获得装甲板角点
+auto tl = armor.left.top + (armor.left.top - armor.left.bottom) * 1.125;
+auto bl = armor.left.bottom + (armor.left.bottom - armor.left.top) * 1.125;
+auto tr = armor.right.top + (armor.right.top - armor.right.bottom) * 1.125;
+auto br = armor.right.bottom + (armor.right.bottom - armor.right.top) * 1.125;
   
   //获取roi区域
   auto roi_left = std::max<int>(std::min(tl.x, bl.x), 0);
@@ -171,20 +213,29 @@ void Detector::solve_pnp(const Armor & armor, cv::Mat & rvec, cv::Mat & tvec)
     cv::Point3f(63, 30, 0),    // 右下
     cv::Point3f(-63, 30, 0)    // 左下
   };
+// 获取装甲板的 2D 角点
+std::vector<cv::Point2f> img_points = {
+    armor.left.top,
+    armor.right.top,
+    armor.right.bottom,
+    armor.left.bottom
+};
 
-  // 获取装甲板的 2D 角点
+cv::Mat camera_matrix = this->CAMERA_MATRIX;
+cv::Mat dist_coeffs = this->DISTORTION_COEFF;
 
+// 执行 PnP 解算
+cv::solvePnP(object_points, img_points, camera_matrix, dist_coeffs, rvec, tvec);
 
-  cv::Mat camera_matrix = this->CAMERA_MATRIX;
-  cv::Mat dist_coeffs = this->DISTORTION_COEFF;
-
-  // 执行 PnP 解算
 }
+
 
 double Detector::calculate_distance(const cv::Mat & tvec)
 {
+    return cv::norm(tvec);  // 毫米
+}
   // 计算装甲板中心到相机的距离
   
-}
+
 
 }  // namespace auto_aim

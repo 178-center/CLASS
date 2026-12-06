@@ -18,15 +18,42 @@ struct TrackedArmor {
     Mat measurement;
     bool initialized = false;
 
-   TrackedArmor() : kf(6, 2, 0) { 
-    float dt = 1; 
+  TrackedArmor() : kf(6, 2, 0) {
+    float dt = 1;
+    // 状态转移矩阵 F：x' = x + vx + 0.5*ax （dt=1）
+    kf.transitionMatrix = (Mat_<float>(6, 6) <<
+        1, 0, 1, 0, 0.5, 0,
+        0, 1, 0, 1, 0, 0.5,
+        0, 0, 1, 0, 1, 0,
+        0, 0, 0, 1, 0, 1,
+        0, 0, 0, 0, 1, 0,
+        0, 0, 0, 0, 0, 1);
+    // 观测矩阵 H：只测量 x、y
+    kf.measurementMatrix = (Mat_<float>(2, 6) <<
+        1, 0, 0, 0, 0, 0,
+        0, 1, 0, 0, 0, 0);
+    // 过程噪声协方差 Q（先给一组，后面调参时改）
+    kf.processNoiseCov = (Mat_<float>(6, 6) <<
+        0.1, 0, 0, 0, 0, 0,
+        0, 0.1, 0, 0, 0, 0,
+        0, 0, 1, 0, 0, 0,
+        0, 0, 0, 1, 0, 0,
+        0, 0, 0, 0, 10, 0,
+        0, 0, 0, 0, 0, 10);
+    // 观测噪声协方差 R（先 R=4，作业要跟 R=36 对比）
+    kf.measurementNoiseCov = (Mat_<float>(2, 2) <<
+        4, 0,
+        0, 4);
+    // 初始估计误差协方差 P
+    kf.errorCovPost = Mat::eye(6, 6, CV_32F);
+}
 //配置卡尔曼滤波器。
 // 状态顺序：[x, y, vx, vy, ax, ay]，观测量：[x, y]。
 // 使用二维匀加速模型，时间步长 dt = 1。
 // 完成状态转移矩阵、观测矩阵、过程噪声协方差、
 // 观测噪声协方差和初始估计误差协方差的设置。
 
-}
+
 
     void init(const Point2f & center) {
         if (!initialized) {
@@ -41,19 +68,32 @@ struct TrackedArmor {
     }
 
     Point2f predict(int steps = 1) {
-        // 克隆当前状态向量和协方差矩阵作为起点
+    // 保存当前时刻的真实状态（不能破坏它）
+    Mat cur_state = kf.statePost.clone();
+    Mat cur_cov = kf.errorCovPost.clone();
 
-        for(int i = 0; i < steps; ++i) {
-            // 设置卡尔曼滤波器的状态和协方差为当前值
-            
-            // 执行一步预测
-            
-            // 更新当前状态和协方差
-        }
-        
-        // 返回最终预测的位置（x, y）
+    // 克隆当前状态向量和协方差矩阵作为起点
+    Mat state = cur_state.clone();
+    Mat cov = cur_cov.clone();
+    for (int i = 0; i < steps; ++i) {
+        // 设置卡尔曼滤波器的状态和协方差为当前值
+        kf.statePost = state.clone();
+        kf.errorCovPost = cov.clone();
+        // 执行一步预测
+        kf.predict();
+        // 更新当前状态和协方差
+        state = kf.statePost.clone();
+        cov = kf.errorCovPost.clone();
     }
 
+    // 返回最终预测的位置 (x, y)
+    Point2f result(state.at<float>(0), state.at<float>(1));
+
+    // 恢复当前帧状态，让后面 update() 的 correct 基于当前帧而不是75帧后
+    kf.statePost = cur_state;
+    kf.errorCovPost = cur_cov;
+    return result;
+}
     void update(const Point2f & center) {
         measurement = (Mat_<float>(2, 1) << center.x, center.y);
         kf.correct(measurement);
