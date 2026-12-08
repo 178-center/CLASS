@@ -15,8 +15,10 @@ include_directories(${PROJECT_SOURCE_DIR}/include) # 向项目添加头文件搜
 include_directories(${PROJECT_SOURCE_DIR}/tasks)
 
 # Declare the executable target built from your sources
+add_subdirectory(sim_receiver)
 add_executable(Yang main.cpp tasks/detector.cpp)
 
 # Link your application with OpenCV libraries
 target_link_libraries(Yang PRIVATE ${OpenCV_LIBS})
 target_link_libraries(Yang PRIVATE fmt::fmt)
+target_link_libraries(Yang PRIVATE sim_receiver)
